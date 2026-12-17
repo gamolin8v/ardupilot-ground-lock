@@ -1,0 +1,20 @@
+[Unit]
+Description=Удержание точки по камере
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Подставьте своего пользователя и каталог с программой.
+User=pi
+Group=pi
+SupplementaryGroups=dialout
+WorkingDirectory=/home/pi/opticalflow
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -u -m hold --config /home/pi/opticalflow/config.yaml
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=2
+
+[Install]
+WantedBy=multi-user.target

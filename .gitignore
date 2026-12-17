@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+flight.csv
+flight-prev.csv
+*.bin
+*.tlog
+*.rlog
+
+# Полный дамп конкретного полётника: калибровки и идентификаторы датчиков.
+ardupilot/1optical.param
