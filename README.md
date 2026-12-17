@@ -1,94 +1,124 @@
-# Ground lock
+<p align="center">
+  <img src="docs/banner.png" alt="Ground lock" width="920">
+</p>
 
-GPS-denied position hold for ArduPilot copters. A downward camera remembers one patch of ground and keeps finding that same patch. The companion sends the offset to EKF3, and Loiter holds the point. Velocity is not integrated, so the error does not grow with time.
+<p align="center">
+  <b>English</b>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="README.ru.md">Русский</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="README.zh-CN.md">中文</a>
+</p>
 
-Камера смотрит вниз. В момент включения Loiter запоминается один участок земли. Каждый следующий кадр ищет именно его и переводит сдвиг в метры. Скорость по картинке не копится: пропал участок — качество падает в ноль, и аппарат не летит «по памяти».
+<p align="center">
+  A downward camera remembers one piece of ground.<br>
+  Loiter holds that piece. The error does not grow with the hour.
+</p>
+
+<br>
+
+<table>
+  <tr>
+    <td align="center" width="33%"><b>No satellite</b><br>The point comes from the ground under the aircraft.</td>
+    <td align="center" width="33%"><b>No drift</b><br>The same patch is found again. Velocity is never added up.</td>
+    <td align="center" width="33%"><b>One setup</b><br>Identical airframes share one file. Compass and radio stay their own.</td>
+  </tr>
+</table>
+
+## The idea
+
+The camera looks down. When Loiter is selected, the center of the picture is stored once. Every later frame searches for that same patch. Height comes from the barometer, heading from the compass, and the shift becomes meters north and east.
+
+ArduPilot’s EKF3 takes that position. Loiter flies it. If the patch leaves the frame, quality falls to zero after a short grace. The aircraft does not keep flying on a guess.
 
 ```mermaid
 flowchart LR
-  cam[Камера вниз] --> patch[Один участок]
-  compass[Компас] --> patch
-  baro[Барометр] --> meters[Сдвиг в метрах]
+  cam[Downward camera] --> patch[One patch]
+  compass[Compass] --> patch
+  baro[Barometer] --> meters[Meters north and east]
   patch --> meters
-  meters --> ekf[EKF3 ExternalNav]
+  meters --> ekf[EKF3]
   ekf --> loiter[Loiter]
 ```
 
-Одинаковые борта получают один `config.yaml` и один `ardupilot/hold_external_nav.param`. На новом борту отдельно остаются компас, акселерометр и радио.
+This is not optical flow from frame to frame. A running flow would walk the point away over a long hover. The stored patch is never replaced.
 
-## Как это устроено
+## A small program
 
-Кода немного, каждая часть на своём месте:
-
-| Файл | Задача |
+| | |
 |---|---|
-| `hold/tracker.py` | Запоминает квадрат в центре и ищет его снова. Шаблон не обновляется |
-| `hold/geometry.py` | Пиксели, высота и крен переводятся в север и восток |
-| `hold/mavlink_io.py` | Отдаёт `ODOMETRY` в EKF3 и читает параметры |
-| `hold/app.py` | Захват по тумблеру Loiter и сообщения в Mission Planner |
-| `probe.py` | Проверка камеры на земле, без удержания |
-| `watch.py` | Картинка в браузере. В полёте не запускать |
+| `hold/tracker.py` | Stores the center square and finds it again |
+| `hold/geometry.py` | Turns pixels, height, and tilt into meters |
+| `hold/mavlink_io.py` | Sends `ODOMETRY` and reads the flight controller |
+| `hold/app.py` | Locks on the Loiter switch and talks to Mission Planner |
+| `probe.py` | Camera check on the ground, with no hold |
+| `watch.py` | A picture in the browser. Leave it off in flight |
 
-Пока захвата нет, в Mission Planner раз в несколько секунд приходит оценка: `LOCK OK`, `LOCK NO ALT`, `LOCK NO TILT` или `LOCK NO TEX`. После захвата — `HOLD ON`. Пропал участок — короткое удержание последней точки (`grace_s`), затем качество 0.
+Before a lock, Mission Planner repeats one line: `LOCK OK`, `LOCK NO ALT`, `LOCK NO TILT`, or `LOCK NO TEX`. After the lock it says `HOLD ON`.
 
-## Установка
+## Four open doors
+
+The hold is deliberately strict. A good change keeps that strictness and makes the picture easier to recognize.
+
+1. Search a narrow band around the barometer height, about ±15%. Close to the ground, height noise resizes the patch and the match falls away.
+2. Distrust the edge of a wide lens. Straighten the frame, or accept a match only near the center.
+3. Send the roll and pitch from the moment the frame was taken, not from the moment the search finished.
+4. Add features across the whole frame as a second vote. Send a position only when those features agree with the square.
+
+The template should still never be updated in flight, and points should still not be chased from frame to frame.
+
+## Install
 
 ```text
 pip install -r requirements.txt
 python -m hold --selftest
 ```
 
-`selftest` проверяет геометрию и поиск на нарисованном кадре. Камера и полётник для него не нужны.
+The self-test draws its own picture. It does not open a camera or a flight controller.
 
-На Raspberry Pi достаточно пакетов системы и pymavlink:
+On a Raspberry Pi:
 
 ```text
 sudo apt install python3-opencv python3-numpy python3-yaml python3-serial
 python3 -m pip install --break-system-packages pymavlink
 ```
 
-Служба для автозапуска лежит в `pi/hold.service`. В ней нужно поставить своего пользователя и каталог.
+`pi/hold.service` is the autostart unit. Put your own user and directory in it. Do not power the Pi from the flight controller’s 5 V pad.
 
-## Полётник
+## Flight controller
 
-`ardupilot/hold_external_nav.param` заливается в Mission Planner один раз, затем полётник перезагружается.
+Load `ardupilot/hold_external_nav.param` once in Mission Planner, then reboot.
 
-- `VISO_TYPE = 1` — положение приходит по MAVLink
-- `EK3_SRC1_POSXY = 6` — горизонталь из внешней оценки
-- `EK3_SRC1_VELXY = 0` — скорость из камеры не используется
-- `EK3_SRC1_POSZ = 1` — высота с барометра
-- `EK3_SRC1_YAW = 1` — курс с компаса
-- `VISO_QUAL_MIN = 10` — сообщения до захвата в фильтр не попадают
-- `VISO_DELAY_MS = 150` — запас под задержку RTSP
-- `FS_EKF_ACTION = 2` — потеря картинки уводит в AltHold
-- `GPS1_TYPE = 0` — полётник не ждёт спутник
-- `SERIAL2` — MAVLink2, 921600, это TELEM2
+| | |
+|---|---|
+| `VISO_TYPE = 1` | Position arrives over MAVLink |
+| `EK3_SRC1_POSXY = 6` | Horizontal position from this program |
+| `EK3_SRC1_VELXY = 0` | Camera velocity is not used |
+| `EK3_SRC1_POSZ = 1` | Height from the barometer |
+| `EK3_SRC1_YAW = 1` | Heading from the compass |
+| `VISO_QUAL_MIN = 10` | Messages before a lock never enter the filter |
+| `VISO_DELAY_MS = 150` | Room for a late RTSP picture |
+| `FS_EKF_ACTION = 2` | A lost picture returns to AltHold |
+| `SERIAL2` | MAVLink2 at 921600, on TELEM2 |
 
-При старте программа читает обязательные параметры и не начинает работу, если залито не то.
+On startup the program reads the required values and refuses to run if they differ.
 
-Камера вниз, верх кадра — нос. Если крепление повёрнуто, меняется только `camera.mount_yaw_deg`. В `camera.hfov_deg` — горизонтальный угол уже при том разрешении, на котором идёт поток. Питание компьютера не берите с пятачка 5 В полётника.
+The camera faces down. The top of the image is the nose. A rotated mount changes only `camera.mount_yaw_deg`. `camera.hfov_deg` is the horizontal field of view at the resolution you actually stream.
 
-## Полёт
+## In the air
 
-1. Запустить `python -m hold --config config.yaml`
-2. Взлететь в AltHold над контрастной землёй и набрать высоту
-3. Дождаться `LOCK OK` и переключить тумблер в Loiter
+1. Start `python -m hold --config config.yaml`
+2. Climb in AltHold over ground that has a real pattern
+3. Wait for `LOCK OK`, then select Loiter
 
-Полётник сам в Loiter без точки не входит. Поэтому при выборе Loiter на переключателе программа сначала захватывает землю и следом просит режим ещё раз. Уход тумблера в AltHold точку забывает. Новый Loiter в другом месте запоминает уже новую землю.
+The flight controller will not enter Loiter until a position exists, so the program locks the ground first and then asks for the mode. Leaving the switch for AltHold forgets the patch. The next Loiter, somewhere else, remembers the new ground.
 
-Окно для стола: `output.show: true`. Клавиша `L` захватывает и снимает точку, `Q` выходит. Без барометра на столе ставится `altitude.override_m`, перед полётом его возвращают в 0.
+On the bench, `output.show: true` opens a window. `L` locks and releases, `Q` quits. `altitude.override_m` stands in for the barometer and must be `0` before a flight.
 
-Проверка крепления, один раз: поднять нос на 10° без сдвига — север и восток остаются около нуля. Сдвинуть борт на метр вперёд — север вырастает примерно на метр, если нос смотрит на север.
+Check the mount once. Raise the nose ten degrees without sliding: north and east stay near zero. Slide the aircraft a meter forward, nose north: north grows by about a meter.
 
-На 400 м при угле 60° один пиксель кадра 1280×720 — около 0,4 м земли. Крупный контрастный участок удерживается. Однотонное поле, вода, снег и темнота захват сбрасывают.
+At 400 m with a 60° lens, one pixel of a 1280×720 frame is about 0.4 m of ground. A large contrasting patch holds. A blank field, water, snow, or darkness drops the lock.
 
-## Что стоит доработать
+## License
 
-Шаблон специально не обновляется, и точки не ведутся от кадра к кадру: за долгий вис это само утаскивает место. Удачные доработки сохраняют эту границу.
-
-- Искать участок в узком окне вокруг высоты барометра, около ±15%. На малой высоте шум барометра меняет размер пятна, и совпадение падает
-- Не доверять краю широкого объектива: выпрямить кадр или принимать совпадение только ближе к центру
-- Отдавать в полётник крен и тангаж того момента, когда кадр снят, а не когда поиск закончился
-- Добавить характерные точки всего кадра вторым голосом. Положение уходит в фильтр, только когда точки согласны с квадратом
-
-Лицензия MIT. Небольшие правки по этому списку особенно уместны.
+MIT. Take one of the four doors and make the patch easier to keep.
